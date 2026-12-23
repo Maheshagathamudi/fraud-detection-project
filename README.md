@@ -1,16 +1,54 @@
 # Real-Time Fraud Detection Engine
 
-A modular transaction risk decision service with a FastAPI backend, PostgreSQL storage, Redis-ready infrastructure, an optional Scikit-learn/XGBoost scoring path, and a React + TypeScript monitoring dashboard. The local development configuration works with SQLite and does not require Docker.
+A FastAPI service that explains why a synthetic payment was approved, flagged for review or declined. The React and TypeScript dashboard displays decisions and their reasons. SQLite supports a local run without Docker. The Compose stack uses PostgreSQL and Redis.
 
-See [docs/architecture.md](docs/architecture.md) for system boundaries, the transaction flow, data protections, and scale-up path.
+[Try the interactive rules](https://mahesh-portfolio-beta-seven.vercel.app/#risk-demo) · [Architecture](docs/architecture.md) · [Run locally](#run-locally)
 
-## What works in this starter
+## Walk through a decision
+
+A $2,500 payment with no recent activity scores **40 points** and goes to review. If the same customer already made five payments in the previous 10 minutes, the score rises to **70** and the decision changes to decline.
+
+The browser example uses the [default settings](backend/app/core/config.py) with the optional model switched off. It runs without a server or account and makes no payment requests.
+
+| Signal | Points |
+| --- | ---: |
+| Amount of at least $2,500 USD | 40 |
+| At least five earlier payments with the same customer token in 10 minutes | 30 |
+| At least three earlier payments with the same payment instrument token in 10 minutes | 35 |
+
+The [rule engine](backend/app/rules/engine.py) evaluates each signal independently. The [scoring function](backend/app/services/scoring.py) adds the points and caps the score at 100. Scores under 30 are approved, scores from 30 to 69 go to review and scores of 70 or more are declined.
+
+<details>
+<summary>Check all eight signal combinations</summary>
+
+| Amount | Previous customer payments | Previous instrument payments | Score | Decision |
+| ---: | ---: | ---: | ---: | --- |
+| $2,499.99 | 4 | 2 | 0 | Approve |
+| $2,500.00 | 4 | 2 | 40 | Review |
+| $2,499.99 | 5 | 2 | 30 | Review |
+| $2,499.99 | 4 | 3 | 35 | Review |
+| $2,500.00 | 5 | 2 | 70 | Decline |
+| $2,500.00 | 4 | 3 | 75 | Decline |
+| $2,499.99 | 5 | 3 | 65 | Review |
+| $2,500.00 | 5 | 3 | 100 | Decline |
+
+Each row is an independent example. The final row triggers all three rules, so the raw total of 105 is capped at 100. These are expected policy decisions on made-up inputs, not estimates of fraud probability.
+
+</details>
+
+## What happens if a request is retried?
+
+Imagine the server saved a decision but the client lost the response. The client can resend the original payload with the same `Idempotency-Key`. The [transaction service](backend/app/services/transactions.py) compares the request with the stored record before counting recent payments.
+
+- **Same key and same payload** — the API returns the saved decision without adding a second transaction.
+- **Same key and different payload** — the [API route](backend/app/api/v1/transactions.py) returns HTTP 409.
+- **New key** — the service evaluates a new request. The 10-minute window uses the server’s receipt time.
+
+## Features
 
 - Versioned FastAPI endpoints for liveness/readiness, transaction decisions, transaction history, and summary metrics.
-- Idempotency key handling with request-hash conflict detection.
 - Durable transaction and decision records. SQLite is the local default; Compose uses PostgreSQL.
 - Transactional outbox events for review/decline decisions, published to a Redis Stream by a retrying worker in Compose.
-- Explainable amount and 10-minute velocity rules with configurable thresholds.
 - USD-only amounts in the initial policy; adding other currencies requires FX normalization and calibrated thresholds.
 - Optional model-artifact integration; without a model, the API does not invent a prediction.
 - Responsive monitoring dashboard with sample transaction controls and five-second refresh.
